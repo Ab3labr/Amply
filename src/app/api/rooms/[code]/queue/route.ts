@@ -158,7 +158,7 @@ export async function POST(
       currentTrackId: result.room.currentTrackId,
       isPlaying: result.room.isPlaying,
       addedItemId: result.item?.id ?? null,
-      startedPlayback: result.playbackChanged,
+      startedPlayback: playNow && result.playbackChanged,
     });
   }
   const realtime = result.playbackChanged

@@ -88,6 +88,47 @@ test("a guest join preserves active playback and advances membership revision on
   assert.ok(after.positionSeconds > before.positionSeconds);
 });
 
+test("the first queued track waits for the host to start playback", async () => {
+  const { roomCode, hostCookie } = await createRoom();
+  await addTrack(roomCode, hostCookie, "M7lc1UVf-VE");
+
+  const queued = await getRoom(roomCode);
+  assert.equal(queued.currentTrackId, queued.queue[0].id);
+  assert.equal(queued.isPlaying, false);
+  assert.equal(queued.anchorServerTimeMs, null);
+
+  const response = await postPlayback(roomCode, hostCookie, {
+    action: "play",
+    commandId: "backend-test-first-play-0001",
+    expectedPlaybackRevision: queued.playbackRevision,
+    expectedTrackId: queued.currentTrackId,
+    positionSeconds: 0,
+  });
+  assert.equal(response.status, 200);
+  const started = (await response.json()).room;
+  assert.equal(started.isPlaying, true);
+  assert.notEqual(started.anchorServerTimeMs, null);
+});
+
+test("the host can pause active playback and preserve its position", async () => {
+  const { roomCode, hostCookie } = await createRoom();
+  await addTrack(roomCode, hostCookie, "M7lc1UVf-VE", true);
+  const before = await getRoom(roomCode);
+  const response = await postPlayback(roomCode, hostCookie, {
+    action: "pause",
+    commandId: "backend-test-pause-active-0001",
+    expectedPlaybackRevision: before.playbackRevision,
+    expectedTrackId: before.currentTrackId,
+    positionSeconds: 12.5,
+  });
+
+  assert.equal(response.status, 200);
+  const paused = (await response.json()).room;
+  assert.equal(paused.isPlaying, false);
+  assert.equal(paused.positionSeconds, 12.5);
+  assert.equal(paused.anchorServerTimeMs, null);
+});
+
 test("a retried NEXT command advances once and rejects reuse for a different request", async () => {
   const { roomCode, hostCookie } = await createRoom();
   await addTrack(roomCode, hostCookie, "M7lc1UVf-VE", true);

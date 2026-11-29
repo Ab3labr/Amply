@@ -1,6 +1,6 @@
 # Amply Backend Implementation
 
-> **Status:** Implemented and locally verified on 2026-11-27. This section documents current behavior; the older UI implementation plan below is retained as historical reference only. Production hosting topology remains unknown.
+> **Status:** Updated and locally verified on 2026-11-29. This section documents current behavior; the older UI implementation plan below is retained as historical reference only. Production hosting topology remains unknown.
 
 ## Runtime Architecture
 
@@ -17,7 +17,7 @@
 
 `POST /api/rooms` creates a six-character uppercase alphanumeric code, initializes the host member and starts revision at zero. `POST /api/rooms/[code]/join` appends a guest and increments only `membersRevision`; it does not mutate active playback. `GET /api/rooms/[code]` returns a no-store snapshot and updates room activity. The guest's initial state and reconnect recovery come from this HTTP endpoint, not Socket.IO `JOIN_ROOM`.
 
-`POST /api/rooms/[code]/queue` validates/canonicalizes the YouTube ID, derives metadata and thumbnail, rejects duplicate video IDs, then appends the item. The first track gets an active server-time anchor when playback starts. Ordinary adds remain available to guests; `playNow` requires same-origin plus the host capability. There is no queue removal/reorder API.
+`POST /api/rooms/[code]/queue` validates/canonicalizes the YouTube ID, derives metadata and thumbnail, rejects duplicate video IDs, then appends the item. The first track becomes the selected track but remains paused; the host must press Play, which provides the browser's required user gesture. `playNow` starts immediately for an authorized host. Ordinary adds remain available to guests; `playNow` requires same-origin plus the host capability. There is no queue removal/reorder API.
 
 ## Playback State and Host Authority
 
@@ -25,7 +25,7 @@
 
 Play/Pause is optimistic on the host's local player and posts an action, position, command ID, expected playback revision and expected track ID. Next/Previous/ENDED use the same HTTP writer. Commands are rejected when stale; bounded receipts ensure identical retries do not apply twice. Duplicate `ENDED` callbacks use a track/revision-derived ID.
 
-The host capability is generated at room creation, stored as a hash, and sent in a room-scoped HTTP-only cookie. Playback and `playNow` require that cookie and a same-origin `Origin`; ordinary joins and queue additions remain open as before. This is a room-scoped capability, not account authentication.
+The host capability is generated at room creation, stored as a hash, and sent in a room-scoped HTTP-only cookie. Playback and `playNow` require that cookie and a same-origin `Origin`. Origin validation compares the browser origin with the incoming `Host` header (and forwarded protocol when supplied), rather than relying on Next's internally constructed request URL; this is required for LAN-IP access in development. Ordinary joins and queue additions remain open as before. This is a room-scoped capability, not account authentication.
 
 ## Socket.IO Events
 
@@ -53,7 +53,7 @@ Host and guest room pages poll full room state every two seconds, retry recovera
 
 Next/Previous update the room through the same HTTP service as other playback actions, then emit a committed revisioned command. Track changes reset position and preserve the room's playing/paused state; advancing past the final track stops playback. Host and guests reconcile the same canonical snapshot.
 
-The host pre-cue player loads the next video muted. For a cold track change, HostPlayer loads while playing and cues while paused. Guests cue on track changes and only start after the authoritative state has been applied. Browser autoplay restrictions or YouTube errors may still reject playback; there is no guest click-to-enable recovery UI or visible retry state.
+The host pre-cue player loads the next video muted. For a cold track change, HostPlayer loads while playing and cues while paused. Host controls stay disabled until the primary player is ready. Guests cue on track changes and follow authoritative playback; if autoplay is blocked on either role, a local activation button retries audio without changing room state. YouTube embed errors now include a track-specific explanation and an **Open this track on YouTube** fallback.
 
 The current implementation does not schedule a common future epoch, use a shared audio clock, or guarantee zero audible skew. YouTube buffering/autoplay and codec support remain device/browser dependent. `src/lib/clock-sync.ts` is diagnostic only. Room state remains in-memory and single-process; production host/platform and restart behavior have not been confirmed.
 
@@ -68,16 +68,18 @@ npm start
 npm run test:backend
 ```
 
-`test:backend` targets `http://localhost:3000` by default and requires the custom server to be running. Set `AMPLY_TEST_BASE_URL` when using a different local origin; use that same origin in the browser/API request and its `Origin` header.
+`test:backend` targets `http://localhost:3000` by default and requires the custom server to be running. Set `AMPLY_TEST_BASE_URL` when using a different local origin; use that same origin in the browser/API request and its `Origin` header. On this machine, the suite also passed through the LAN-facing origin `http://192.168.1.6:3000`, which exercises room mutations using the LAN host header.
 
-The checked-in Node integration suite covers guest join during active playback, first-track server anchoring, retried `NEXT`, duplicate/obsolete `ENDED`, host capability + same-origin checks, and Socket.IO non-mutation. It passed **5/5** on the local production server.
+The checked-in Node integration suite covers guest join during active playback, first-track paused bootstrap followed by host Play, host pause position persistence, retried `NEXT`, duplicate/obsolete `ENDED`, host capability + same-origin checks, and Socket.IO non-mutation. It passed **7/7** against the production server through both `localhost` and the LAN-facing origin. The LAN run initially exposed a 403: Next's internal request URL did not preserve the IP host used by the browser, so the former URL-to-Origin comparison rejected legitimate host playback writes. Validation now uses the incoming Host header and forwarded protocol, and the same suite passes over the LAN origin.
 
 Integrated browser checks:
 
 - One synthetic room GET `500` was injected into the host page. It logged a recoverable polling error, retained `/host/<code>`, retried and recovered; it did not redirect.
 - A synthetic room GET `404` navigated the host to `/`, as intended for a missing room.
-- A host with active room playback added a track, then a guest joined in a second browser page. Both stayed in the room, displayed the same current track, and showed two members. A live API snapshot retained `isPlaying: true` and showed the server-anchored position advancing.
-- The test browser could not play YouTube media: the IFrame emitted error `5` and `html5.missingapi` / unsupported codec warnings. The host UI remained at zero while the server anchor advanced, so real audible playback, natural `ENDED`, and actual inter-device drift remain **unverified**.
+- A host created a room, added a track, and a guest joined through the UI in a second browser page. Both stayed in the same room and showed the same track and two members.
+- A first track now stays paused until the host clicks Play. The backend test verifies that host Play sets the server anchor and starts room state.
+- The test browser could not play YouTube media: the IFrame emitted error `5` and `html5.missingapi` / unsupported codec warnings. Audio, natural `ENDED`, and actual inter-device drift remain **unverified**; the UI now offers a local guest activation button and direct YouTube fallback, but this test environment cannot verify audible media.
+- Production multi-instance behavior is still unverified. Local same-process host/guest join works; the in-memory room map cannot join rooms created by another server instance or survive a restart.
 
 Validation completed: `npm run build` passed; `npx tsc --noEmit --incremental false` and `node --check server.js` passed; targeted ESLint over the modified TypeScript/MJS room/API/player files passed with no findings. `server.js` was syntax-checked rather than linted because the repository ESLint rule rejects its required CommonJS imports. The full repository lint was not run. Production process restart behavior, multi-instance deployment behavior, and the actual production host/start command remain unknown and must be confirmed before rollout.
 

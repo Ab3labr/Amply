@@ -8,6 +8,7 @@ import { Participant } from "@/components/ui/ParticipantItem";
 import { diag } from "@/lib/sync-diag";
 import { useTrackVisualState } from "@/hooks/useTrackVisualState";
 import {
+  getYouTubePlayerErrorMessage,
   getYouTubeNamespace,
   loadYouTubeIframeApi,
   type YouTubePlayer,
@@ -86,6 +87,7 @@ export function GuestPlayer({
   const containerRef = useRef<HTMLDivElement>(null);
   const [playerReady, setPlayerReady] = useState(false);
   const [playerInstanceReady, setPlayerInstanceReady] = useState(false);
+  const [audioPlaybackReadyVideoId, setAudioPlaybackReadyVideoId] = useState<string | null>(null);
 
   // Generation counter: a replaced player's late callbacks (onReady/onError)
   // must never re-arm the ready flag with a stale/dead instance.
@@ -116,6 +118,13 @@ export function GuestPlayer({
   const preCueVideoIdRef = useRef<string | null>(null);
 
   const currentSong = queue[currentSongIndex];
+  const currentVideoId = getYouTubeVideoId(currentSong?.url || "");
+  const currentVideoIdRef = useRef(currentVideoId);
+
+  useEffect(() => {
+    currentVideoIdRef.current = currentVideoId;
+  }, [currentVideoId]);
+
   const {
     played,
     setPlayed,
@@ -184,6 +193,7 @@ export function GuestPlayer({
             } else if (event.data === yt.PlayerState.PLAYING) {
               setIsBuffering(false);
               setPlayerError(null);
+              setAudioPlaybackReadyVideoId(currentVideoIdRef.current);
             } else if (event.data === yt.PlayerState.BUFFERING) {
               setIsBuffering(true);
             } else if (event.data === yt.PlayerState.PAUSED) {
@@ -211,7 +221,8 @@ export function GuestPlayer({
         },
         onError: (event: YouTubePlayerEvent) => {
           if (playerRef.current === event.target) {
-            setPlayerError("The embedded player could not load this track. Try another track or refresh.");
+            setAudioPlaybackReadyVideoId(null);
+            setPlayerError(getYouTubePlayerErrorMessage(event.data));
           } else if (preCueGenerationRef.current === generation) {
             diag("GUEST", roomCode, "pre-cue", "error", { data: event.data });
           }
@@ -399,6 +410,7 @@ export function GuestPlayer({
           } else if (event.data === yt.PlayerState.PLAYING) {
             setIsBuffering(false);
             setPlayerError(null);
+            setAudioPlaybackReadyVideoId(currentVideoIdRef.current);
             const playingAt = performance.now();
             diag("GUEST", roomCode, "PLAY", "yt-playing", { t: playingAt.toFixed(2) });
             setTimeout(() => {
@@ -429,7 +441,8 @@ export function GuestPlayer({
         },
         onError: (event: YouTubePlayerEvent) => {
           if (playerGenerationRef.current !== generation) return;
-          setPlayerError("The embedded player could not load this track. Try another track or refresh.");
+          setAudioPlaybackReadyVideoId(null);
+          setPlayerError(getYouTubePlayerErrorMessage(event.data));
           console.error("[GuestPlayer] YouTube player error.", event.data);
         },
       },
@@ -580,6 +593,20 @@ export function GuestPlayer({
     setPlayed,
   ]);
 
+  const enableAudioOnThisDevice = () => {
+    const player = playerRef.current;
+    if (!player || !playerInstanceReady) return;
+    try {
+      player.unMute();
+      player.seekTo(getDesiredPositionSeconds(), true);
+      player.playVideo();
+      diag("GUEST", roomCode, "PLAY", "user-activated-audio", { revision });
+    } catch (error) {
+      setPlayerError("Audio could not start on this device. Open the track on YouTube and try again.");
+      console.error("[GuestPlayer] User-activated playback failed.", error);
+    }
+  };
+
   return (
     <>
       <div ref={containerRef} style={{ position: 'absolute', left: '-9999px', top: '-9999px', width: '200px', height: '200px' }} />
@@ -597,6 +624,13 @@ export function GuestPlayer({
         members={members}
         loading={loading}
         connectionIssue={playerError ?? connectionIssue}
+        playbackError={playerError}
+        currentTrackUrl={currentSong?.url}
+        audioPlaybackReady={
+          Boolean(currentVideoId) && audioPlaybackReadyVideoId === currentVideoId
+        }
+        controlsReady={playerInstanceReady}
+        onEnableAudio={enableAudioOnThisDevice}
         onLeave={() => onLeave?.()}
       />
     </>

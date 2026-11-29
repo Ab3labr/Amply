@@ -1,14 +1,15 @@
 # Room Stability and Playback: Two-Phase Implementation Plan
 
-**Status:** Two-phase plan implemented in the current worktree and locally tested on 2026-11-27. Production hosting topology and real YouTube audio behavior remain unverified.
+**Status:** Two-phase plan implemented, with a playback-start follow-up verified locally on 2026-11-29. Production hosting topology and real YouTube audio behavior remain unverified.
 **Scope:** Stop false room ejections and duplicate track transitions first; then simplify room writes and improve state/recovery without promising perfectly synchronized YouTube audio.
 
 ## Implementation result
 
 - **Phase 1 complete:** transient room polling failures preserve the page and retry; only `404` exits; playback commands use idempotency IDs and expected revisions/tracks; relevant host/guest player lifecycle and hook findings are resolved.
 - **Phase 2 complete for the selected single-process design:** HTTP APIs are the only room mutation path; Socket.IO relays committed events; playback/queue/member revisions are separate; room-host capability and same-origin checks protect host playback and `playNow`; a 15-minute sweep removes rooms idle for 24 hours.
-- **Automated verification:** `npm run build`, `npx tsc --noEmit --incremental false`, focused ESLint over modified TypeScript/MJS files, and `node --check server.js` passed. `npm run test:backend` passed 5/5 integration tests against the local production server.
+- **Automated verification:** `npm run build`, `npx tsc --noEmit --incremental false`, focused ESLint over modified TypeScript/MJS files, and `node --check server.js` passed. `npm run test:backend` passed 7/7 integration tests against the local production server after the follow-up.
 - **Live browser verification:** a synthetic `500` kept the host page open and recovered; synthetic `404` redirected home; a guest joined active playback and both pages retained the room/track. The browser's YouTube IFrame failed with error `5` / `html5.missingapi`, so audio, natural track-end callback and actual audible drift were not verified.
+- **2026-11-29 playback follow-up:** the first queued track now waits for an explicit host Play click; guest browsers have a per-device tap-to-listen action when autoplay is denied; embed failures expose a specific error and an Open on YouTube link. A second-browser local join passed. Backend tests now pass 7/7; production build, type-check and focused lint passed. The integrated browser still reports YouTube error `5` / `html5.missingapi`, so audible playback is not verifiable in this environment.
 - **Release gate still open:** confirm the production host/start command, process count and restart history. The in-memory map loses rooms on restart and cannot serve multiple instances; Redis was not added without evidence.
 
 ## Executive decision
@@ -18,7 +19,7 @@ The implementation does **not** make a Redis rewrite. Two defects were reproduce
 1. A synthetic transient `500` from room polling made both browser pages navigate to `/`, while the real room remained healthy.
 2. Two `NEXT` messages with the same sequence ID advanced the room twice. The server currently does not deduplicate them.
 
-Those defects are now fixed and covered by the tests described above. Production startup/topology still requires confirmation. HTTP is the sole in-room write path and Socket.IO delivers committed state; this fits the codebase and avoids making CommonJS `server.js` import Next.js TypeScript modules.
+Those defects are now fixed and covered by the tests described above. A further local failure was reproduced: the first queue addition set the room to playing before the YouTube player was ready or had a user gesture, leaving the UI showing Pause while media did not start. New tracks now wait for a host click, and guests can activate audio locally. Production startup/topology still requires confirmation. HTTP is the sole in-room write path and Socket.IO delivers committed state; this fits the codebase and avoids making CommonJS `server.js` import Next.js TypeScript modules.
 
 ## Pre-implementation findings and limits
 

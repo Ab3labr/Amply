@@ -10,6 +10,7 @@ import type { RoomSnapshot } from "@/lib/store";
 import { isRoomSnapshot } from "@/lib/room-poll-policy";
 import { useTrackVisualState } from "@/hooks/useTrackVisualState";
 import {
+  getYouTubePlayerErrorMessage,
   getYouTubeNamespace,
   loadYouTubeIframeApi,
   type YouTubePlayer,
@@ -31,6 +32,22 @@ function ytStateName(state: number): string {
 
 function clampFraction(value: number): number {
   return Math.min(1, Math.max(0, value));
+}
+
+function createCommandId(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = Math.floor(Math.random() * 256);
+    }
+  }
+
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function postRoomUpdate(
@@ -87,6 +104,7 @@ export function HostPlayer({
     const activePlayerContainerRef = useRef<HTMLDivElement | null>(null);
     const [playerReady, setPlayerReady] = useState(false);
     const [playerInstanceReady, setPlayerInstanceReady] = useState(false);
+    const [audioPlaybackReadyVideoId, setAudioPlaybackReadyVideoId] = useState<string | null>(null);
     const authoritativePositionRef = useRef(positionSeconds);
 
     // Generation counter: every time a player is destroyed/recreated we bump it.
@@ -127,6 +145,12 @@ export function HostPlayer({
     >(() => {});
 
     const currentSong = queue[currentSongIndex];
+    const currentVideoId = getYouTubeVideoId(currentSong?.url || "");
+    const currentVideoIdRef = useRef(currentVideoId);
+    useEffect(() => {
+      currentVideoIdRef.current = currentVideoId;
+    }, [currentVideoId]);
+
     const {
       played,
       setPlayed,
@@ -186,6 +210,8 @@ export function HostPlayer({
                 navigationHandlerRef.current("ended");
               } else if (event.data === yt.PlayerState.PLAYING) {
                 setIsBuffering(false);
+                setAudioPlaybackReadyVideoId(currentVideoIdRef.current);
+                setPlayerError(null);
               } else if (event.data === yt.PlayerState.BUFFERING) {
                 setIsBuffering(true);
               } else if (event.data === yt.PlayerState.PAUSED) {
@@ -217,7 +243,8 @@ export function HostPlayer({
           },
           onError: (event: YouTubePlayerEvent) => {
             if (playerRef.current === event.target) {
-              setPlayerError("The embedded player could not load this track. Try another track or refresh.");
+              setAudioPlaybackReadyVideoId(null);
+              setPlayerError(getYouTubePlayerErrorMessage(event.data));
               return;
             }
             if (preCueGenerationRef.current === generation) {
@@ -399,6 +426,8 @@ export function HostPlayer({
                 navigationHandlerRef.current("ended");
               } else if (event.data === yt.PlayerState.PLAYING) {
                 setIsBuffering(false);
+                setAudioPlaybackReadyVideoId(currentVideoIdRef.current);
+                setPlayerError(null);
                 diag("HOST", code, "PLAY", "yt-playing", { t: performance.now().toFixed(2), index: currentSongIndex });
               } else if (event.data === yt.PlayerState.PAUSED) {
                 setIsBuffering(false);
@@ -421,8 +450,9 @@ export function HostPlayer({
               playerGenerationRef.current !== generation ||
               playerRef.current !== event.target
             ) return;
-            setPlayerError("The embedded player could not load this track. Try another track or refresh.");
-            console.error('[HostPlayer] YouTube onError event:', event.data);
+            setAudioPlaybackReadyVideoId(null);
+            setPlayerError(getYouTubePlayerErrorMessage(event.data));
+            console.error("[HostPlayer] YouTube player error.", event.data);
           },
         },
       });
@@ -736,7 +766,7 @@ export function HostPlayer({
       const currentTime = playerRef.current?.getCurrentTime?.() ?? positionSeconds;
       await submitCommand({
         action,
-        commandId: crypto.randomUUID(),
+        commandId: createCommandId(),
         expectedPlaybackRevision: playbackRevision,
         expectedTrackId: currentTrackId ?? currentSong?.id ?? null,
         positionSeconds: Math.max(0, Number.isFinite(currentTime) ? currentTime : positionSeconds),
@@ -768,7 +798,7 @@ export function HostPlayer({
     try {
       await submitCommand({
         action: "seek",
-        commandId: crypto.randomUUID(),
+        commandId: createCommandId(),
         expectedPlaybackRevision: playbackRevision,
         expectedTrackId: currentTrackId ?? currentSong?.id ?? null,
         positionSeconds: position,
@@ -782,6 +812,26 @@ export function HostPlayer({
     }
   };
 
+  const enableAudioOnThisDevice = () => {
+    const player = playerRef.current;
+    if (!player || !playerInstanceReady) return;
+    try {
+      player.unMute();
+      const currentTime = player.getCurrentTime?.();
+      player.seekTo(
+        typeof currentTime === "number" && Number.isFinite(currentTime)
+          ? currentTime
+          : positionSeconds,
+        true
+      );
+      player.playVideo();
+      diag("HOST", code, "PLAY", "user-activated-audio", { playbackRevision });
+    } catch (error) {
+      setPlayerError("Audio could not start on this device. Open the track on YouTube and try again.");
+      console.error("[HostPlayer] User-activated playback failed.", error);
+    }
+  };
+
   const handleNavigation = useCallback(async (
     action: "next" | "previous" | "ended"
   ) => {
@@ -789,7 +839,7 @@ export function HostPlayer({
     const commandId =
       action === "ended"
         ? `${currentTrackId ?? currentSong?.id ?? "empty"}:ended:${playbackRevision}`
-        : crypto.randomUUID();
+        : createCommandId();
     if (action === "ended" && endedCommandRef.current === commandId) return;
     if (action === "ended") endedCommandRef.current = commandId;
 
@@ -844,6 +894,13 @@ export function HostPlayer({
         members={members}
         loading={loading}
         connectionIssue={playerError ?? connectionIssue}
+        playbackError={playerError}
+        currentTrackUrl={currentSong?.url}
+        controlsReady={playerInstanceReady}
+        audioPlaybackReady={
+          Boolean(currentVideoId) && audioPlaybackReadyVideoId === currentVideoId
+        }
+        onEnableAudio={enableAudioOnThisDevice}
         onLeave={() => onLeave?.()}
         onPlayPause={handlePlayPause}
         onPrev={handlePrevious}

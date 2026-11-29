@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { ExternalLink, Volume2 } from "lucide-react";
 import { QueueItem } from "@/lib/store";
 import { parseTrackMetadata, stripChannelPrefix } from "@/lib/track-metadata";
 import { getYouTubeVideoId } from "@/lib/youtube";
@@ -27,6 +28,11 @@ interface RoomScreenProps {
   members: Participant[];
   loading?: boolean;
   connectionIssue?: string | null;
+  playbackError?: string | null;
+  currentTrackUrl?: string;
+  controlsReady?: boolean;
+  audioPlaybackReady?: boolean;
+  onEnableAudio?: () => void;
   onLeave: () => void;
   onPlayPause?: () => void;
   onPrev?: () => void;
@@ -46,6 +52,11 @@ export function RoomScreen({
   members,
   loading = false,
   connectionIssue = null,
+  playbackError = null,
+  currentTrackUrl,
+  controlsReady = true,
+  audioPlaybackReady = true,
+  onEnableAudio,
   onLeave,
   onPlayPause,
   onPrev,
@@ -204,13 +215,48 @@ export function RoomScreen({
           />
 
           <div className="mt-6 flex-none sm:mt-4 lg:mt-0 lg:pt-6">
+            {currentSong && isPlaying && !audioPlaybackReady && onEnableAudio ? (
+              <button
+                type="button"
+                onClick={onEnableAudio}
+                disabled={!controlsReady}
+                className="mb-4 flex w-full items-center justify-center gap-2 rounded-full border border-accent/50 bg-accent/10 px-4 py-3 text-sm font-medium text-primary transition-colors hover:bg-accent/20 disabled:cursor-wait disabled:opacity-60"
+              >
+                <Volume2 size={16} aria-hidden="true" />
+                {controlsReady
+                  ? isHost
+                    ? "Tap to start audio on this device"
+                    : "Tap to listen on this device"
+                  : "Preparing audio…"}
+              </button>
+            ) : null}
+
             <PlaybackControls
               isPlaying={isPlaying}
-              disabled={!isHost || !currentSong}
+              disabled={!isHost || !currentSong || !controlsReady}
+              disabledReason={
+                !isHost
+                  ? "Only the host can control playback."
+                  : !controlsReady
+                    ? "The player is still initializing."
+                    : undefined
+              }
               onPlayPause={onPlayPause}
               onPrev={onPrev}
               onNext={onNext}
             />
+
+            {playbackError && currentTrackUrl ? (
+              <a
+                href={currentTrackUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-3 flex items-center justify-center gap-1.5 text-center text-xs text-coral-text underline decoration-coral-text/40 underline-offset-4 hover:text-primary"
+              >
+                Open this track on YouTube
+                <ExternalLink size={12} aria-hidden="true" />
+              </a>
+            ) : null}
 
             {!isHost ? (
               <p className="mt-3 text-center text-[11px] tracking-[0.02em] text-secondary">

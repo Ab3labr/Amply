@@ -6,7 +6,7 @@ import { Navbar } from "@/components/ui/Navbar";
 import { PageContainer } from "@/components/ui/PageContainer";
 import { diag } from "@/lib/sync-diag";
 import { motion } from "framer-motion";
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
 export default function JoinPage() {
@@ -17,51 +17,42 @@ export default function JoinPage() {
   const [pendingRoom, setPendingRoom] = useState<{code: string, hostName: string} | null>(null);
   const router = useRouter();
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        if (pendingRoom) {
-          handleConfirmJoin(true);
-        } else if (name && code && !isLoading) {
-          handleCheckCode();
-        }
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        if (pendingRoom) {
-          handleConfirmJoin(false);
-        } else {
-          router.push("/");
-        }
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [pendingRoom, name, code, isLoading]);
-
-  const handleCheckCode = async () => {
+  const handleCheckCode = useCallback(async () => {
     if (!name || !code) return;
     setError("");
     setIsLoading(true);
-    
+    const roomCode = code.trim().toUpperCase();
+
     try {
-      const res = await fetch(`/api/rooms/${code}`);
+      const res = await fetch(`/api/rooms/${roomCode}`, { cache: "no-store" });
       if (!res.ok) {
-        setError("Room does not exist");
-        setIsLoading(false);
+        const payload: unknown = await res.json().catch(() => null);
+        const serverMessage =
+          payload && typeof payload === "object" && "error" in payload &&
+          typeof payload.error === "string"
+            ? payload.error
+            : null;
+        setError(
+          res.status === 404
+            ? "Room not found on this server. Check the code and make sure both devices use the same server. On a LAN, open Amply at the host computer's LAN IP, not localhost on the guest device."
+            : serverMessage ?? `Could not check the room (HTTP ${res.status}). Try again.`
+        );
         return;
       }
       const data = await res.json();
-      setPendingRoom({ code: code.toUpperCase(), hostName: data.hostName });
-    } catch (e) {
-      setError("An error occurred. Please try again.");
+      if (typeof data.hostName !== "string" || !data.hostName) {
+        throw new Error("The room response did not include a host name.");
+      }
+      setPendingRoom({ code: roomCode, hostName: data.hostName });
+    } catch (error) {
+      console.error("[join] Room lookup failed.", error);
+      setError("Could not reach the room server. Check your connection and try again.");
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [code, name]);
 
-  const handleConfirmJoin = async (confirm: boolean) => {
+  const handleConfirmJoin = useCallback(async (confirm: boolean) => {
     if (!confirm) {
       setPendingRoom(null);
       return;
@@ -85,16 +76,49 @@ export default function JoinPage() {
       if (res.ok) {
         router.push(`/room/${pendingRoom.code}`);
       } else {
-        setError("Failed to join room");
-        setPendingRoom(null);
+        const payload: unknown = await res.json().catch(() => null);
+        const serverMessage =
+          payload && typeof payload === "object" && "error" in payload &&
+          typeof payload.error === "string"
+            ? payload.error
+            : null;
+        setError(
+          res.status === 404
+            ? "This room is not available on this server. Ask the host to confirm the code and server. On a LAN, both devices must use the host computer's LAN IP, not localhost on the guest device."
+            : serverMessage ?? `Could not join the room (HTTP ${res.status}). Try again.`
+        );
+        if (res.status === 404) setPendingRoom(null);
       }
-    } catch (e) {
-      setError("An error occurred");
-      setPendingRoom(null);
+    } catch (error) {
+      console.error("[join] Joining the room failed.", error);
+      setError("Could not reach the room server. Check your connection and try again.");
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [name, pendingRoom, router]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (pendingRoom) {
+          void handleConfirmJoin(true);
+        } else if (name && code && !isLoading) {
+          void handleCheckCode();
+        }
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        if (pendingRoom) {
+          void handleConfirmJoin(false);
+        } else {
+          router.push("/");
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [code, handleCheckCode, handleConfirmJoin, isLoading, name, pendingRoom, router]);
 
   return (
     <PageContainer>
@@ -111,6 +135,11 @@ export default function JoinPage() {
               <h1 className="text-[28px] font-bold text-primary w-full text-center mb-2 tracking-tight">
                 Join {pendingRoom.hostName}&apos;s Room?
               </h1>
+              {error && (
+                <span role="alert" className="w-full text-center text-[15px] font-medium text-[#ff5a5a]">
+                  {error}
+                </span>
+              )}
               <div className="w-full flex flex-col gap-3 mt-4">
                 <Button 
                   className="w-full" 

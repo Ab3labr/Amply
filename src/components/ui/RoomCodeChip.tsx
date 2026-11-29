@@ -8,9 +8,40 @@ interface RoomCodeChipProps {
 }
 
 export function RoomCodeChip({ code }: RoomCodeChipProps) {
-  const handleCopy = () => {
-    navigator.clipboard.writeText(code).catch(() => {});
-    toast("Room code copied");
+  const handleCopy = async () => {
+    let clipboardError: unknown;
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(code);
+        toast("Room code copied");
+        return;
+      } catch (error) {
+        clipboardError = error;
+      }
+    }
+
+    const textArea = document.createElement("textarea");
+    textArea.value = code;
+    textArea.setAttribute("readonly", "");
+    textArea.style.position = "fixed";
+    textArea.style.left = "-9999px";
+    document.body.appendChild(textArea);
+
+    try {
+      textArea.select();
+      textArea.setSelectionRange(0, textArea.value.length);
+      if (typeof document.execCommand !== "function" || !document.execCommand("copy")) {
+        throw clipboardError instanceof Error
+          ? clipboardError
+          : new Error("The browser could not copy the room code.");
+      }
+      toast("Room code copied");
+    } catch (error) {
+      console.error("[RoomCodeChip] Could not copy the room code.", error);
+      toast("Copy failed. Please select the room code and copy it manually.");
+    } finally {
+      textArea.remove();
+    }
   };
 
   return (

@@ -42,6 +42,24 @@ export interface YouTubeNamespace {
   };
 }
 
+export function getYouTubePlayerErrorMessage(code: number): string {
+  switch (code) {
+    case 2:
+      return "This YouTube link is invalid. Try another track.";
+    case 5:
+      return "This browser could not play the video in the embedded player. Open it on YouTube or try another track.";
+    case 100:
+      return "This YouTube video is unavailable or private. Try another track.";
+    case 101:
+    case 150:
+      return "This video does not allow embedded playback. Open it on YouTube or try another track.";
+    case 153:
+      return "YouTube could not verify this embedded request. Open it on YouTube or try another track.";
+    default:
+      return "The embedded player could not load this track. Open it on YouTube or try another track.";
+  }
+}
+
 let apiPromise: Promise<YouTubeNamespace> | null = null;
 
 export function getYouTubeNamespace(): YouTubeNamespace | undefined {

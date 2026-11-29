@@ -59,10 +59,22 @@ export function hostCapabilityCookieName(code: string): string {
 }
 
 export function isSameOriginRequest(request: Request): boolean {
-  const origin = request.headers.get("origin");
-  if (!origin) return false;
+  const originHeader = request.headers.get("origin");
+  const requestHost = request.headers.get("host");
+  if (!originHeader || !requestHost) return false;
   try {
-    return new URL(origin).origin === new URL(request.url).origin;
+    const origin = new URL(originHeader);
+    const forwardedProtocol = request.headers
+      .get("x-forwarded-proto")
+      ?.split(",", 1)[0]
+      .trim();
+    const requestProtocol = forwardedProtocol
+      ? `${forwardedProtocol.replace(/:$/, "")}:`
+      : new URL(request.url).protocol;
+    return (
+      origin.host.toLowerCase() === requestHost.toLowerCase() &&
+      origin.protocol === requestProtocol
+    );
   } catch {
     return false;
   }
@@ -181,17 +193,17 @@ export function addQueueItem(
     const nextTrackId = room.queue[targetIndex]?.id ?? null;
     const trackChanged =
       targetIndex !== room.currentSongIndex || nextTrackId !== room.currentTrackId;
-    playbackChanged = trackChanged || !room.isPlaying;
+    playbackChanged = trackChanged || (playNow && !room.isPlaying);
 
     room.currentSongIndex = targetIndex;
     room.currentTrackId = nextTrackId;
     if (trackChanged) {
       room.basePositionSeconds = 0;
-      room.anchorServerTimeMs = now;
-    } else if (!room.isPlaying) {
+      room.anchorServerTimeMs = playNow ? now : null;
+    } else if (playNow && !room.isPlaying) {
       room.anchorServerTimeMs = now;
     }
-    room.isPlaying = true;
+    room.isPlaying = playNow;
     if (playbackChanged) room.playbackRevision += 1;
   }
 
